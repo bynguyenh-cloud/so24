@@ -1,0 +1,154 @@
+import os
+import datetime
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, CallbackQueryHandler,
+    ContextTypes, MessageHandler, filters
+)
+
+# --- CẤU HÌNH BAN ĐẦU ---
+ADMIN_IDS = [123456789]  # thay bằng Telegram ID của bạn
+STAFF_LIST = {}  # lưu thông tin nhân viên {user_id: {"name":..., "allowed":True}}
+SET_RATE = 70  # % chung thắng thua, chỉ admin chỉnh
+ADMIN_LOG = []
+
+# --- KIỂM TRA ADMIN ---
+def is_admin(user_id):
+    return user_id in ADMIN_IDS
+
+# --- START COMMAND ---
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user.id not in STAFF_LIST and not is_admin(user.id):
+        await update.message.reply_text("Bạn chưa được admin duyệt, liên hệ admin để được thêm.")
+        return
+    text = f"Chào {user.full_name}!\nChọn chức năng:"
+    keyboard = []
+    if is_admin(user.id):
+        keyboard = [
+            [InlineKeyboardButton("Set Rate", callback_data="setrate")],
+            [InlineKeyboardButton("Add Staff", callback_data="addstaff")],
+            [InlineKeyboardButton("Add Admin", callback_data="addadmin")],
+            [InlineKeyboardButton("Admin Log", callback_data="adminlog")]
+        ]
+    else:
+        keyboard = [
+            [InlineKeyboardButton("Chọn Miền", callback_data="chonmien")],
+            [InlineKeyboardButton("Chọn Đài", callback_data="chondai")],
+            [InlineKeyboardButton("Xác Nhận Báo Cáo", callback_data="xacnhan")]
+        ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    await update.message.reply_text(text, reply_markup=reply_markup)
+
+# --- CALLBACK HANDLER ---
+async def button(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    user = query.from_user
+    data = query.data
+
+    if data == "setrate":
+        if not is_admin(user.id):
+            await query.edit_message_text("Bạn không có quyền.")
+            return
+        await query.edit_message_text(f"Rate hiện tại: {SET_RATE}%\nDùng /setrate <số> để thay đổi")
+    
+    elif data == "addstaff":
+        if not is_admin(user.id):
+            await query.edit_message_text("Bạn không có quyền.")
+            return
+        await query.edit_message_text("Dùng /addstaff <TelegramID> <Tên> để thêm nhân viên")
+
+    elif data == "addadmin":
+        if not is_admin(user.id):
+            await query.edit_message_text("Bạn không có quyền.")
+            return
+        await query.edit_message_text("Dùng /addadmin <TelegramID> <Tên> để thêm admin")
+
+    elif data == "adminlog":
+        if not is_admin(user.id):
+            await query.edit_message_text("Bạn không có quyền.")
+            return
+        text = "\n".join(ADMIN_LOG) if ADMIN_LOG else "Chưa có log."
+        await query.edit_message_text(f"Admin Log:\n{text}")
+    
+    elif data == "chonmien":
+        # ví dụ chọn miền Nam / Bắc
+        keyboard = [
+            [InlineKeyboardButton("Miền Nam", callback_data="miennam")],
+            [InlineKeyboardButton("Miền Bắc", callback_data="mienbac")]
+        ]
+        await query.edit_message_text("Chọn miền:", reply_markup=InlineKeyboardMarkup(keyboard))
+    
+    elif data in ["miennam", "mienbac"]:
+        context.user_data['mien'] = data
+        await query.edit_message_text(f"Bạn chọn {data}. Tiếp theo chọn đài / nhập báo cáo.")
+
+    elif data == "chondai":
+        await query.edit_message_text("Chọn đài theo miền đã chọn hoặc nhập số báo cáo")
+
+    elif data == "xacnhan":
+        # kiểm tra giờ gửi, tính thắng thua
+        now = datetime.datetime.now()
+        # ví dụ miền Nam đóng trước 16:15 - 30 phút = 15:45
+        mien = context.user_data.get('mien', 'chưa chọn')
+        if mien == 'miennam' and now.hour >= 15 and now.minute >= 45:
+            await query.edit_message_text("Đã quá giờ nhận báo cáo miền Nam hôm nay.")
+            return
+        await query.edit_message_text("Báo cáo đã được ghi nhận. Cảm ơn bạn!")
+
+# --- LỆNH ADMIN ---
+async def setrate(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not is_admin(user.id):
+        await update.message.reply_text("Bạn không có quyền.")
+        return
+    try:
+        global SET_RATE
+        SET_RATE = int(context.args[0])
+        ADMIN_LOG.append(f"{user.full_name} chỉnh rate thành {SET_RATE}% lúc {datetime.datetime.now()}")
+        await update.message.reply_text(f"Đã cập nhật rate thành {SET_RATE}%")
+    except:
+        await update.message.reply_text("Cú pháp: /setrate <số>")
+
+async def addstaff(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not is_admin(user.id):
+        await update.message.reply_text("Bạn không có quyền.")
+        return
+    try:
+        staff_id = int(context.args[0])
+        staff_name = " ".join(context.args[1:])
+        STAFF_LIST[staff_id] = {"name": staff_name, "allowed": True}
+        ADMIN_LOG.append(f"{user.full_name} thêm nhân viên {staff_name} ({staff_id}) lúc {datetime.datetime.now()}")
+        await update.message.reply_text(f"Đã thêm nhân viên {staff_name}")
+    except:
+        await update.message.reply_text("Cú pháp: /addstaff <TelegramID> <Tên>")
+
+async def addadmin(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if not is_admin(user.id):
+        await update.message.reply_text("Bạn không có quyền.")
+        return
+    try:
+        admin_id = int(context.args[0])
+        admin_name = " ".join(context.args[1:])
+        ADMIN_IDS.append(admin_id)
+        ADMIN_LOG.append(f"{user.full_name} thêm admin {admin_name} ({admin_id}) lúc {datetime.datetime.now()}")
+        await update.message.reply_text(f"Đã thêm admin {admin_name}")
+    except:
+        await update.message.reply_text("Cú pháp: /addadmin <TelegramID> <Tên>")
+
+# --- MAIN ---
+if __name__ == "__main__":
+    TOKEN = os.environ['TOKEN']
+    app = ApplicationBuilder().token(TOKEN).build()
+
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("setrate", setrate))
+    app.add_handler(CommandHandler("addstaff", addstaff))
+    app.add_handler(CommandHandler("addadmin", addadmin))
+    app.add_handler(CallbackQueryHandler(button))
+
+    print("Bot đang chạy...")
+    app.run_polling()
